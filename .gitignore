@@ -4,3 +4,13 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+
+# Material propietario del APK de G2Call+: cada usuario lo genera de su copia
+custom_components/golmar_g2call/ust_tables.bin
+custom_components/golmar_g2call/ust_ca.pem
+custom_components/golmar_g2call/ust_client.pem
+custom_components/golmar_g2call/ust_client.key
+*.apk
+*.apks
+*.xapk
+.secrets/

@@ -36,6 +36,7 @@ from .const import (
     DEFAULT_REGION_ID,
     OAUTH_RESULT_PASSWORD_ERROR,
 )
+from .net import ssl_param
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +51,10 @@ class CloudAuthError(CloudError):
 
 class CloudUnavailable(CloudError):
     """The cloud service could not be reached."""
+
+
+class CloudConnectError(CloudUnavailable):
+    """Connection failed before the request was sent (safe to fall back)."""
 
 
 def hash_password(password: str) -> str:
@@ -154,7 +159,7 @@ class GolmarOAuth:
             async with self._session.get(
                 url,
                 params=params,
-                ssl=None if self._verify_tls else False,
+                ssl=ssl_param(self._verify_tls),
                 timeout=aiohttp.ClientTimeout(total=CLOUD_TIMEOUT),
             ) as resp:
                 status = resp.status

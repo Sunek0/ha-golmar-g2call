@@ -1,8 +1,13 @@
 """Events coordinator: polls the alarm server for doorbell/call events.
 
-Runs on its own cycle (options: 15-120 s, default 30 s) and never affects the
+Runs on its own cycle (options: 2-120 s, default 5 s) and never affects the
 identity coordinator or the local CGI. The first refresh only seeds the
 seen-set (no historical triggers).
+
+Latencia medida en vivo (2026-11-04, Portal y Puerta principal): con sondeo de
+~1,5 s el evento apareció en el servidor en 1-2 s. Es la única vía posible: el
+canal QUII/TCP 34567 no transporta el timbre (no existe tipo de comando para
+ello) y UST/MQTT tampoco.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ class GolmarEventsCoordinator(DataUpdateCoordinator[EventsData]):
         self._seen: deque[str] = deque()
         self._seen_set: set[str] = set()
         self._first_refresh = True
+        _LOGGER.info("Golmar timbre: sondeo del servidor de alarmas cada %s s", poll_interval)
 
     @property
     def seen_count(self) -> int:

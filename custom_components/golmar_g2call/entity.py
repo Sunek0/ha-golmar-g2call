@@ -25,6 +25,6 @@ class GolmarEntity(CoordinatorEntity[GolmarDataCoordinator]):
             identifiers={(DOMAIN, self.coordinator.device_uid)},
             manufacturer=MANUFACTURER,
             model=data.model if data else DEFAULT_MODEL,
-            sw_version=data.firmware if data else None,
+            sw_version=(data.firmware or None) if data else None,
             name=DEFAULT_NAME,
         )

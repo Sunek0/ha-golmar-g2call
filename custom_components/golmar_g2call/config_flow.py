@@ -2,26 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.helpers import selector
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import (
+    async_create_clientsession,
+    async_get_clientsession,
+)
 
-from .api import GolmarAuthError, GolmarError, GolmarLocalClient, GolmarUnavailable
+from .api import DoorLock, GolmarAuthError, GolmarError, GolmarLocalClient, GolmarUnavailable
 from .const import (
+    CGI_IDENTIFY_RETRY_DELAY,
     CONF_ACCOUNT,
     CONF_ACCOUNT_PASSWORD,
     CONF_CLIENT_ID,
+    CONF_DEVICE_MODEL,
     CONF_DEVICE_PASSWORD,
     CONF_DEVICE_UID,
     CONF_DOORS,
-    CONF_ENABLE_PORTAL,
     CONF_EVENT_POLL_INTERVAL,
     CONF_HOST,
+    CONF_NOTIFY_DEVICES,
+    CONF_NOTIFY_PATH,
     CONF_PORT,
     CONF_REGION_ID,
     CONF_SCHEME,
@@ -29,13 +37,23 @@ from .const import (
     CONF_VERIFY_TLS,
     DEFAULT_CGI_PORT,
     DEFAULT_CGI_SCHEME,
-    DEFAULT_DOORS,
     DEFAULT_EVENT_POLL_INTERVAL,
+    DEFAULT_MODEL,
     DEFAULT_REGION_ID,
     DOMAIN,
     MAX_EVENT_POLL_INTERVAL,
     MIN_EVENT_POLL_INTERVAL,
 )
+from .doors import (
+    DoorsError,
+    add_found,
+    door_label,
+    doors_from_choice,
+    doors_to_text,
+    factory_doors,
+    parse_doors,
+)
+from .jus import CloudDevice, GolmarJusClient, JusAuthError, JusError
 from .oauth import CloudAuthError, CloudUnavailable, GolmarOAuth, hash_password
 from .origins import pop_reauth_origin
 from .runtime import entry_config
@@ -43,15 +61,8 @@ from .runtime import entry_config
 _LOGGER = logging.getLogger(__name__)
 
 PASSWORD = selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-
-
-def _known_door_key(door: int, lock: int) -> str:
-    """Map a door/lock pair to a stable key (known pairs get translated names)."""
-    if (door, lock) == (9, 1):
-        return "principal"
-    if (door, lock) == (1, 1):
-        return "portal"
-    return f"door_{door}_{lock}"
+_DOORS_SELECTOR = selector.TextSelector(selector.TextSelectorConfig(multiline=True))
+CONF_DETECT_DOORS = "detect_doors"
 
 
 def _client_id() -> str:
@@ -72,7 +83,7 @@ def _user_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_UNLOCK_CODE, default=defaults.get(CONF_UNLOCK_CODE, "")
             ): selector.TextSelector(PASSWORD),
-            vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
+            vol.Optional(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
             vol.Required(CONF_PORT, default=defaults.get(CONF_PORT, DEFAULT_CGI_PORT)): int,
             vol.Required(
                 CONF_SCHEME, default=defaults.get(CONF_SCHEME, DEFAULT_CGI_SCHEME)
@@ -91,139 +102,230 @@ class GolmarG2CallConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
-        self._local_unreachable = False
-        self._door_options: dict[str, dict[str, Any]] = {
-            key: dict(cfg) for key, cfg in DEFAULT_DOORS.items()
+        self._devices: dict[str, CloudDevice] = {}
+        self._candidates: dict[str, DoorLock] = {
+            f"{d.door}/{d.lock}": d for d in factory_doors()
         }
+        self._from_panel = False  # las placas ofrecidas son las que dio el monitor
 
     # ------------------------------------------------------------------ user
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect account + device credentials and validate them."""
+        """Pide solo la cuenta: el monitor, el código y la contraseña salen de la nube."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            device_uid = user_input[CONF_DEVICE_UID].strip()
-            await self.async_set_unique_id(device_uid)
-            self._abort_if_unique_id_configured()
-
             account = user_input[CONF_ACCOUNT].strip()
             password = user_input.get(CONF_ACCOUNT_PASSWORD) or ""
             if not password:
                 errors["base"] = "invalid_auth"
             else:
+                client_id = _client_id()
                 oauth = GolmarOAuth(
-                    async_get_clientsession(self.hass),
-                    client_id=_client_id(),
-                    verify_tls=user_input[CONF_VERIFY_TLS],
+                    async_get_clientsession(self.hass), client_id=client_id, verify_tls=False
                 )
                 try:
                     await oauth.login(account, password)
-                except CloudAuthError:
+                    devices = await self._async_list_devices(account, password, client_id)
+                except (CloudAuthError, JusAuthError):
                     errors["base"] = "invalid_auth"
-                except CloudUnavailable:
+                except (CloudUnavailable, JusError, aiohttp.ClientError, TimeoutError):
                     errors["base"] = "cannot_connect"
                 else:
-                    self._data = {
-                        **user_input,
-                        CONF_ACCOUNT: account,
-                        CONF_ACCOUNT_PASSWORD: hash_password(password),
-                        CONF_DEVICE_UID: device_uid,
-                        CONF_CLIENT_ID: _client_id(),
-                        CONF_REGION_ID: DEFAULT_REGION_ID,
-                    }
-                    self._data.pop(CONF_ENABLE_PORTAL, None)
-
-            if not errors:
-                errors = await self._validate_device(self._data)
-
-            if not errors:
-                return await self.async_step_doors()
+                    configured = {entry.unique_id for entry in self._async_current_entries()}
+                    pending = [device for device in devices if device.uid not in configured]
+                    if devices and not pending:
+                        return self.async_abort(reason="already_configured")
+                    if not pending:
+                        errors["base"] = "no_devices"
+                    else:
+                        self._data = {
+                            CONF_ACCOUNT: account,
+                            CONF_ACCOUNT_PASSWORD: hash_password(password),
+                            CONF_CLIENT_ID: client_id,
+                            CONF_REGION_ID: DEFAULT_REGION_ID,
+                            CONF_VERIFY_TLS: False,
+                            CONF_PORT: DEFAULT_CGI_PORT,
+                            CONF_SCHEME: DEFAULT_CGI_SCHEME,
+                            # El acceso local es opcional: se activa en Reconfigurar.
+                            CONF_HOST: "",
+                            CONF_DEVICE_PASSWORD: "",
+                            CONF_UNLOCK_CODE: "",
+                        }
+                        self._devices = {device.uid: device for device in pending}
+                        if len(pending) == 1:
+                            return await self._async_choose(pending[0])
+                        return await self.async_step_device()
 
         return self.async_show_form(
             step_id="user",
-            data_schema=_user_schema(user_input or {}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ACCOUNT, default=(user_input or {}).get(CONF_ACCOUNT, "")
+                    ): str,
+                    vol.Required(CONF_ACCOUNT_PASSWORD, default=""): selector.TextSelector(
+                        PASSWORD
+                    ),
+                }
+            ),
             errors=errors,
         )
 
-    async def _validate_device(self, data: dict[str, Any]) -> dict[str, str]:
-        """Validate the device password when the monitor CGI is awake (optional)."""
-        if not data.get(CONF_HOST) or not data.get(CONF_DEVICE_PASSWORD):
-            self._local_unreachable = True
-            return {}
-        local = GolmarLocalClient(
-            async_get_clientsession(self.hass),
-            host=data[CONF_HOST],
-            device_password=data[CONF_DEVICE_PASSWORD],
-            port=data[CONF_PORT],
-            scheme=data[CONF_SCHEME],
-            verify_tls=data[CONF_VERIFY_TLS],
+    async def _async_list_devices(
+        self, account: str, password: str, client_id: str
+    ) -> list[CloudDevice]:
+        """Los monitores de la cuenta, con una sesión JUS que no se conserva."""
+        session = async_create_clientsession(
+            self.hass, verify_ssl=False, cookie_jar=aiohttp.DummyCookieJar()
         )
         try:
-            await local.identify()
-        except GolmarUnavailable:
-            # Transient CGI: do not block the setup, the local path is a fallback.
-            self._local_unreachable = True
-        except GolmarAuthError:
-            return {"base": "invalid_device_auth"}
-        return {}
+            jus = GolmarJusClient(
+                session,
+                account=account,
+                client_id=client_id,
+                password_hash=hash_password(password),
+            )
+            return await jus.async_list_devices()
+        finally:
+            await session.close()
+
+    async def async_step_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Elige el monitor cuando la cuenta tiene más de uno."""
+        if user_input is not None:
+            return await self._async_choose(self._devices[user_input[CONF_DEVICE_UID]])
+        options = [
+            selector.SelectOptionDict(
+                value=device.uid,
+                label=f"{device.name} ({device.model}) · {device.uid}"
+                if device.model
+                else f"{device.name} · {device.uid}",
+            )
+            for device in self._devices.values()
+        ]
+        return self.async_show_form(
+            step_id="device",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_DEVICE_UID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=options, mode=selector.SelectSelectorMode.DROPDOWN
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def _async_choose(self, device: CloudDevice) -> ConfigFlowResult:
+        await self.async_set_unique_id(device.uid)
+        self._abort_if_unique_id_configured()
+        self._data[CONF_DEVICE_UID] = device.uid
+        self._data[CONF_DEVICE_MODEL] = device.model or DEFAULT_MODEL
+        return await self.async_step_doors()
 
     async def async_step_doors(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Pick which door/lock pairs to expose (principal on, Portal off — D3)."""
+        """Las placas del monitor que se añaden.
+
+        La cuenta no las dice: solo el monitor, por su CGI local. Con la contraseña del
+        equipo se leen de él (y queda activado el acceso local); sin ella se ofrecen las
+        de fábrica.
+        """
+        errors: dict[str, str] = {}
+        chosen: list[str] | None = None
         if user_input is not None:
-            doors = {
-                key: {
-                    **cfg,
-                    "enabled": bool(user_input.get(f"enable_{key}", cfg["enabled"])),
+            password = (user_input.get(CONF_DEVICE_PASSWORD) or "").strip()
+            chosen = user_input.get(CONF_DOORS) or []
+            if password and not self._from_panel:
+                try:
+                    found, host = await self._async_read_panel_doors(password)
+                except GolmarAuthError:
+                    errors[CONF_DEVICE_PASSWORD] = "invalid_device_auth"
+                except GolmarError:
+                    errors[CONF_DEVICE_PASSWORD] = "cannot_read_doors"
+                else:
+                    self._candidates = {f"{d.door}/{d.lock}": d for d in found}
+                    self._from_panel = True
+                    self._data |= {CONF_DEVICE_PASSWORD: password, CONF_HOST: host}
+                    chosen = None  # se muestran las leídas, con las de la cerradura 1 marcadas
+            else:
+                data = {
+                    **self._data,
+                    CONF_DOORS: doors_from_choice(chosen, self._candidates),
                 }
-                for key, cfg in self._door_options.items()
-            }
-            data = {**self._data, CONF_DOORS: doors}
-            return self.async_create_entry(
-                title=f"Golmar G2Call+ ({data[CONF_DEVICE_UID]})",
-                data=data,
+                return self.async_create_entry(
+                    title=f"Golmar G2Call+ ({data[CONF_DEVICE_UID]})",
+                    data=data,
+                )
+
+        if chosen is None:
+            chosen = [value for value, item in self._candidates.items() if item.lock == 1]
+            if not self._from_panel:
+                chosen = chosen[:1]  # la primera placa: la que casi todos tienen
+        schema: dict[Any, Any] = {
+            vol.Optional(CONF_DOORS, default=chosen): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"value": value, "label": door_label(item)}
+                        for value, item in self._candidates.items()
+                    ],
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.LIST,
+                )
             )
-
-        self._door_options = await self._async_discover_doors()
-        schema = {
-            vol.Required(f"enable_{key}", default=cfg["enabled"]): bool
-            for key, cfg in self._door_options.items()
         }
-        return self.async_show_form(step_id="doors", data_schema=vol.Schema(schema))
-
-    async def _async_discover_doors(self) -> dict[str, dict[str, Any]]:
-        """Read the door/lock pairs from get.device.attachInfo (defaults if asleep)."""
-        options: dict[str, dict[str, Any]] = {
-            key: dict(cfg) for key, cfg in DEFAULT_DOORS.items()
-        }
-        data = self._data
-        if not data.get(CONF_HOST) or not data.get(CONF_DEVICE_PASSWORD):
-            return options
-        local = GolmarLocalClient(
-            async_get_clientsession(self.hass),
-            host=data[CONF_HOST],
-            device_password=data[CONF_DEVICE_PASSWORD],
-            port=data[CONF_PORT],
-            scheme=data[CONF_SCHEME],
-            verify_tls=data[CONF_VERIFY_TLS],
+        if not self._from_panel:
+            schema[vol.Optional(CONF_DEVICE_PASSWORD, default="")] = selector.TextSelector(
+                PASSWORD
+            )
+        return self.async_show_form(
+            step_id="doors",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders={
+                "source": (
+                    "Estas son las placas que ha dado el monitor."
+                    if self._from_panel
+                    else "Son las placas de fábrica, con nombres genéricos."
+                )
+            },
         )
-        try:
-            discovered = await local.get_attachment_info()
-        except (GolmarUnavailable, GolmarAuthError, GolmarError):
-            return options
-        for door in discovered:
-            key = _known_door_key(door.door, door.lock)
-            if key in options:
-                continue
-            options[key] = {
-                "door": door.door,
-                "lock": door.lock,
-                "enabled": False,
-                "name": door.name or f"Puerta {door.door}/{door.lock}",
-            }
-        return options
+
+    async def _async_read_panel_doors(self, password: str) -> tuple[list[DoorLock], str]:
+        """Despierta el monitor por la nube y le pide sus placas por el CGI."""
+        from .ust import async_wake  # a la hora de usarlo: arrastra paho
+
+        wake = await async_wake(
+            self.hass,
+            client_id=self._data[CONF_CLIENT_ID],
+            device_uid=self._data[CONF_DEVICE_UID],
+        )
+        if not wake.addresses:
+            raise GolmarUnavailable("el monitor no ha dicho dónde está")
+        session = async_get_clientsession(self.hass)
+        failure: GolmarError = GolmarUnavailable("el monitor no contesta")
+        for attempt in range(2):
+            for address in wake.addresses:
+                client = GolmarLocalClient(
+                    session,
+                    host=address,
+                    device_password=password,
+                    port=DEFAULT_CGI_PORT,
+                    scheme=DEFAULT_CGI_SCHEME,
+                    verify_tls=False,
+                )
+                try:
+                    return await client.get_attachment_info(), address
+                except GolmarAuthError:
+                    raise
+                except GolmarError as err:
+                    failure = err
+            if not attempt:
+                await asyncio.sleep(CGI_IDENTIFY_RETRY_DELAY)  # el CGI tarda en abrir
+        raise failure
 
     # ------------------------------------------------------------ reconfigure
     async def async_step_reconfigure(
@@ -236,6 +338,7 @@ class GolmarG2CallConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             data = dict(entry.data)
+            host = (user_input.get(CONF_HOST) or "").strip()
             password = user_input.get(CONF_ACCOUNT_PASSWORD) or ""
             if password:
                 oauth = GolmarOAuth(
@@ -255,10 +358,12 @@ class GolmarG2CallConfigFlow(ConfigFlow, domain=DOMAIN):
 
             if not errors:
                 device_password = user_input.get(CONF_DEVICE_PASSWORD) or ""
-                if device_password:
+                if device_password and not host:
+                    data[CONF_DEVICE_PASSWORD] = device_password  # IP: se aprende sola
+                elif device_password:
                     local = GolmarLocalClient(
                         async_get_clientsession(self.hass),
-                        host=user_input[CONF_HOST],
+                        host=host,
                         device_password=device_password,
                         port=user_input[CONF_PORT],
                         scheme=user_input[CONF_SCHEME],
@@ -274,45 +379,27 @@ class GolmarG2CallConfigFlow(ConfigFlow, domain=DOMAIN):
                         data[CONF_DEVICE_PASSWORD] = device_password
 
             if not errors:
-                doors = {
-                    key: dict(cfg)
-                    for key, cfg in current.get(CONF_DOORS, DEFAULT_DOORS).items()
-                }
-                for key in ("principal", "portal"):
-                    if key in doors:
-                        doors[key]["enabled"] = bool(
-                            user_input.get(f"enable_{key}", doors[key].get("enabled", False))
-                        )
                 data.update(
                     {
                         CONF_ACCOUNT: user_input[CONF_ACCOUNT].strip(),
-                        CONF_DEVICE_UID: user_input[CONF_DEVICE_UID].strip(),
-                        CONF_HOST: user_input[CONF_HOST].strip(),
+                        CONF_HOST: host,
                         CONF_PORT: user_input[CONF_PORT],
                         CONF_SCHEME: user_input[CONF_SCHEME],
                         CONF_VERIFY_TLS: user_input[CONF_VERIFY_TLS],
-                        CONF_DOORS: doors,
                     }
                 )
+                # El UID identifica el dispositivo y el unique_id de la entrada:
+                # no se puede cambiar desde Reconfigure.
+                data[CONF_DEVICE_UID] = entry.data[CONF_DEVICE_UID]
                 if user_input.get(CONF_UNLOCK_CODE):
                     data[CONF_UNLOCK_CODE] = user_input[CONF_UNLOCK_CODE]
                 return self.async_update_reload_and_abort(
                     entry, data=data, reason="reconfigure_successful"
                 )
 
-        doors = current.get(CONF_DOORS, DEFAULT_DOORS)
-        schema = _user_schema({**current, **entry.options}).extend(
-            {
-                vol.Required(
-                    "enable_principal",
-                    default=doors.get("principal", {}).get("enabled", True),
-                ): bool,
-                vol.Required(
-                    "enable_portal",
-                    default=doors.get("portal", {}).get("enabled", False),
-                ): bool,
-            }
-        )
+        schema_dict = dict(_user_schema({**current, **entry.options}).schema)
+        schema_dict.pop(CONF_DEVICE_UID, None)
+        schema = vol.Schema(schema_dict)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=schema,
@@ -355,8 +442,9 @@ class GolmarG2CallConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 data = dict(entry.data)
                 data[CONF_DEVICE_PASSWORD] = value
-                self.hass.config_entries.async_update_entry(entry, data=data)
-                return self.async_abort(reason="reauth_successful")
+                return self.async_update_reload_and_abort(
+                    entry, data=data, reason="reauth_successful"
+                )
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -390,8 +478,9 @@ class GolmarG2CallConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 data = dict(entry.data)
                 data[CONF_ACCOUNT_PASSWORD] = hash_password(value)
-                self.hass.config_entries.async_update_entry(entry, data=data)
-                return self.async_abort(reason="reauth_successful")
+                return self.async_update_reload_and_abort(
+                    entry, data=data, reason="reauth_successful"
+                )
 
         return self.async_show_form(
             step_id="reauth_confirm_cloud",
@@ -414,55 +503,61 @@ class GolmarOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         current = entry_config(self.config_entry)
-        doors = {
-            key: dict(cfg) for key, cfg in current.get(CONF_DOORS, DEFAULT_DOORS).items()
+        doors = current.get(CONF_DOORS) or {}
+        errors: dict[str, str] = {}
+        placeholders = {"line": "", "detected": ""}
+        form = {
+            CONF_DOORS: doors_to_text(doors),
+            CONF_NOTIFY_DEVICES: list(current.get(CONF_NOTIFY_DEVICES) or []),
+            CONF_NOTIFY_PATH: current.get(CONF_NOTIFY_PATH, ""),
+            CONF_UNLOCK_CODE: current.get(CONF_UNLOCK_CODE, ""),
+            CONF_EVENT_POLL_INTERVAL: current.get(
+                CONF_EVENT_POLL_INTERVAL, DEFAULT_EVENT_POLL_INTERVAL
+            ),
         }
 
         if user_input is not None:
-            options = dict(self.config_entry.options)
-            for key in ("principal", "portal"):
-                if key in doors:
-                    doors[key]["enabled"] = bool(
-                        user_input.get(f"enable_{key}", doors[key].get("enabled", False))
-                    )
-            options[CONF_DOORS] = doors
-            if user_input.get(CONF_UNLOCK_CODE):
-                options[CONF_UNLOCK_CODE] = user_input[CONF_UNLOCK_CODE]
-            options[CONF_VERIFY_TLS] = bool(user_input.get(CONF_VERIFY_TLS, False))
-            if user_input.get(CONF_DEVICE_PASSWORD):
-                options[CONF_DEVICE_PASSWORD] = user_input[CONF_DEVICE_PASSWORD]
-            options[CONF_EVENT_POLL_INTERVAL] = int(
-                user_input.get(CONF_EVENT_POLL_INTERVAL, DEFAULT_EVENT_POLL_INTERVAL)
-            )
-            return self.async_create_entry(data=options)
+            form = {**form, **user_input}
+            path = str(form[CONF_NOTIFY_PATH] or "").strip()
+            try:
+                new_doors = parse_doors(form[CONF_DOORS], doors)
+            except DoorsError as err:
+                errors[CONF_DOORS] = err.code
+                placeholders["line"] = err.line
+            else:
+                if path and not path.startswith("/"):
+                    errors[CONF_NOTIFY_PATH] = "invalid_path"
+            if not errors:
+                if user_input.get(CONF_DETECT_DOORS):
+                    # Se propone y no se guarda: quien edita borra lo que no quiera.
+                    found = await self._async_detect(errors)
+                    if found is not None:
+                        form[CONF_DOORS], added = add_found(form[CONF_DOORS], found)
+                        placeholders["detected"] = (
+                            f"Se han añadido {added} puertas del monitor a la lista: "
+                            "borra las que no quieras y pulsa Enviar."
+                            if added
+                            else "El monitor no tiene más puertas que las de la lista."
+                        )
+                else:
+                    return self._save(user_input, new_doors)
 
-        code_status = (
-            "configurado" if current.get(CONF_UNLOCK_CODE) else "no configurado"
-        )
-        device_status = (
-            "configurada" if current.get(CONF_DEVICE_PASSWORD) else "no configurada"
-        )
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Optional(CONF_DOORS, default=form[CONF_DOORS]): _DOORS_SELECTOR,
+                    vol.Optional(CONF_DETECT_DOORS, default=False): bool,
+                    vol.Optional(
+                        CONF_NOTIFY_DEVICES, default=form[CONF_NOTIFY_DEVICES]
+                    ): selector.DeviceSelector(
+                        selector.DeviceSelectorConfig(integration="mobile_app", multiple=True)
+                    ),
+                    vol.Optional(
+                        CONF_NOTIFY_PATH, default=form[CONF_NOTIFY_PATH]
+                    ): selector.TextSelector(),
                     vol.Required(
-                        "enable_principal",
-                        default=doors.get("principal", DEFAULT_DOORS["principal"]).get(
-                            "enabled", True
-                        ),
-                    ): bool,
-                    vol.Required(
-                        "enable_portal",
-                        default=doors.get("portal", DEFAULT_DOORS["portal"]).get(
-                            "enabled", False
-                        ),
-                    ): bool,
-                    vol.Required(
-                        CONF_EVENT_POLL_INTERVAL,
-                        default=current.get(
-                            CONF_EVENT_POLL_INTERVAL, DEFAULT_EVENT_POLL_INTERVAL
-                        ),
+                        CONF_EVENT_POLL_INTERVAL, default=form[CONF_EVENT_POLL_INTERVAL]
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=MIN_EVENT_POLL_INTERVAL,
@@ -473,20 +568,55 @@ class GolmarOptionsFlow(OptionsFlow):
                         )
                     ),
                     vol.Optional(
-                        CONF_UNLOCK_CODE, default=current.get(CONF_UNLOCK_CODE, "")
-                    ): selector.TextSelector(PASSWORD),
-                    vol.Required(
-                        CONF_VERIFY_TLS, default=current.get(CONF_VERIFY_TLS, False)
-                    ): bool,
-                    vol.Optional(
-                        CONF_DEVICE_PASSWORD, default=current.get(CONF_DEVICE_PASSWORD, "")
+                        CONF_UNLOCK_CODE, default=form[CONF_UNLOCK_CODE]
                     ): selector.TextSelector(PASSWORD),
                 }
             ),
+            errors=errors,
             description_placeholders={
+                **placeholders,
                 "device_uid": current.get(CONF_DEVICE_UID, "?"),
-                "host": current.get(CONF_HOST, "?"),
-                "code_status": code_status,
-                "device_status": device_status,
+                "host": current.get(CONF_HOST) or "(se aprende sola)",
+                "code_status": (
+                    "configurado" if current.get(CONF_UNLOCK_CODE) else "de la cuenta"
+                ),
+                "device_status": (
+                    "configurada" if current.get(CONF_DEVICE_PASSWORD) else "de la cuenta"
+                ),
             },
         )
+
+    def _save(
+        self, user_input: dict[str, Any], doors: dict[str, dict[str, Any]]
+    ) -> ConfigFlowResult:
+        options = dict(self.config_entry.options)
+        # Limpia opciones del sidecar retirado en entradas antiguas.
+        for stale in (
+            "sidecar_enabled",
+            "sidecar_host",
+            "sidecar_rtsp_port",
+            "sidecar_mqtt_prefix",
+            CONF_VERIFY_TLS,
+            CONF_DEVICE_PASSWORD,
+        ):
+            options.pop(stale, None)
+        options[CONF_DOORS] = doors
+        options[CONF_NOTIFY_DEVICES] = list(user_input.get(CONF_NOTIFY_DEVICES) or [])
+        options[CONF_NOTIFY_PATH] = str(user_input.get(CONF_NOTIFY_PATH) or "").strip()
+        if user_input.get(CONF_UNLOCK_CODE):
+            options[CONF_UNLOCK_CODE] = user_input[CONF_UNLOCK_CODE]
+        options[CONF_EVENT_POLL_INTERVAL] = int(
+            user_input.get(CONF_EVENT_POLL_INTERVAL, DEFAULT_EVENT_POLL_INTERVAL)
+        )
+        return self.async_create_entry(data=options)
+
+    async def _async_detect(self, errors: dict[str, str]) -> list[DoorLock] | None:
+        """Lee las puertas del panel; si no puede, lo dice en `errors`."""
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        if runtime is None or runtime.local is None:
+            errors[CONF_DETECT_DOORS] = "detect_needs_local"
+            return None
+        found = await runtime.coordinator.async_read_doors()
+        if found is None:
+            errors[CONF_DETECT_DOORS] = "detect_failed"
+        return found

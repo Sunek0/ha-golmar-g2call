@@ -28,7 +28,7 @@ class GolmarDoorbellEvent(GolmarEntity, EventEntity):
 
     _attr_translation_key = "doorbell"
     _attr_device_class = EventDeviceClass.DOORBELL
-    _attr_event_types = ["ring", "call", "missed", "unlock"]
+    _attr_event_types = ["ring", "call", "unlock"]
 
     def __init__(
         self, coordinator: GolmarDataCoordinator, events: GolmarEventsCoordinator
@@ -46,7 +46,8 @@ class GolmarDoorbellEvent(GolmarEntity, EventEntity):
     @callback
     def _handle_events_update(self) -> None:
         data = self._events.data
-        if data:
+        # Un sondeo fallido repite los datos anteriores: no son eventos nuevos.
+        if data and self._events.last_update_success:
             for event in data.new_events:
                 mapped = EVENT_TYPE_MAP.get(event.event_type)
                 if mapped in self._attr_event_types:
@@ -54,6 +55,7 @@ class GolmarDoorbellEvent(GolmarEntity, EventEntity):
                         mapped,
                         {
                             "alarm_id": event.alarmid,
+                            "panel": event.source_name,
                             "channel": event.channel,
                             "device_id": event.device_id,
                             "time": event.time,

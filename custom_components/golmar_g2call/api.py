@@ -15,9 +15,9 @@ Home Assistant agnostic: it receives an ``aiohttp.ClientSession``.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
@@ -38,6 +38,8 @@ from .const import (
     DEFAULT_CGI_SCHEME,
     DEFAULT_MODEL,
 )
+from .net import ssl_param
+from .oauth import hash_password as sha256_hex
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,9 +78,19 @@ class DoorLock:
     name: str | None = None
 
 
-def sha256_hex(value: str) -> str:
-    """Return the lowercase SHA-256 hex used by the protocol."""
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+_LOCK_CODE = re.compile(r"LOCK\s*(\d+)\s*$", re.IGNORECASE)
+
+
+def _json_to_xml(parent: ET.Element, value: Any) -> None:
+    """Cuelga `value` (JSON) de `parent`; los elementos de una lista se llaman `item`."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            _json_to_xml(ET.SubElement(parent, str(key)), child)
+    elif isinstance(value, list):
+        for child in value:
+            _json_to_xml(ET.SubElement(parent, "item"), child)
+    elif value is not None:
+        parent.text = str(value)
 
 
 def _first_text(element: ET.Element, names: set[str]) -> str | None:
@@ -111,6 +123,27 @@ class GolmarLocalClient:
         self._verify_tls = verify_tls
         self._timeout = timeout
         self._lock = asyncio.Lock()
+
+    @property
+    def host(self) -> str:
+        """IP o nombre con el que se consulta el CGI."""
+        return self._host
+
+    def use_host(self, host: str) -> None:
+        """Pasa a consultar otra IP (el panel la cambia al reiniciar)."""
+        self._host = host
+
+    def at(self, host: str) -> GolmarLocalClient:
+        """Otro cliente con los mismos ajustes contra otra IP, para probarla."""
+        return GolmarLocalClient(
+            self._session,
+            host=host,
+            device_password=self._password,
+            port=self._port,
+            scheme=self._scheme,
+            verify_tls=self._verify_tls,
+            timeout=self._timeout,
+        )
 
     @property
     def base_url(self) -> str:
@@ -150,31 +183,41 @@ class GolmarLocalClient:
         return DeviceInfo(model=model, firmware=firmware)
 
     async def get_attachment_info(self) -> list[DoorLock]:
-        """Return the door/lock pairs reported by ``get.device.attachInfo``."""
+        """Return the door/lock pairs of the enabled channels (``get.device.attachInfo``).
+
+        The monitor answers JSON: ``sub-devlist`` lists its channels (``id``, ``name``,
+        ``enable``) and each one its locks as ``children`` (``code`` = ``CAM1 LOCK2``).
+        """
         async with self._lock:
             content = await self._post_locked(CMD_ATTACH_INFO)
 
         doors: list[DoorLock] = []
-        for element in content.iter():
-            if element.tag.lower() != "channel":
-                continue
-            door = _first_text(element, {"door", "doorno", "channel"})
-            lock = _first_text(element, {"lock", "locknumber", "lockno"})
-            name = _first_text(element, {"name", "chname", "channelname"})
-            if door is None or lock is None:
+        for channel in content.findall("sub-devlist/item"):
+            if channel.findtext("type") != "chn" or channel.findtext("enable") != "1":
                 continue
             try:
-                doors.append(DoorLock(door=int(door), lock=int(lock), name=name))
+                door = int(channel.findtext("id") or "")
             except ValueError:
                 continue
+            name = (channel.findtext("name") or "").strip() or None
+            locks = set()
+            for child in channel.findall("children/item"):
+                if match := _LOCK_CODE.search(child.findtext("code") or ""):
+                    locks.add(int(match.group(1)))
+            doors.extend(DoorLock(door=door, lock=lock, name=name) for lock in sorted(locks))
         return doors
 
-    async def unlock(self, *, door: int, lock: int, code: str) -> None:
-        """Open one lock via ``set.device.opendoor`` (single attempt, no retry)."""
+    async def unlock(
+        self, *, door: int, lock: int, code: str = "", code_hash: str = ""
+    ) -> None:
+        """Open one lock via ``set.device.opendoor`` (single attempt, no retry).
+
+        ``code_hash`` (SHA-256 of the code) replaces the plaintext ``code``.
+        """
         content = (
             f"<door>{door}</door>"
             f"<locknumber>{lock}</locknumber>"
-            f"<password>{sha256_hex(code)}</password>"
+            f"<password>{code_hash or sha256_hex(code)}</password>"
             "<user></user>"
         )
         async with self._lock:
@@ -191,7 +234,7 @@ class GolmarLocalClient:
                     "Content-Type": "application/xml; charset=utf-8",
                     "Connection": "close",
                 },
-                ssl=None if self._verify_tls else False,
+                ssl=ssl_param(self._verify_tls),
                 timeout=aiohttp.ClientTimeout(total=self._timeout),
             ) as resp:
                 status = resp.status
@@ -218,8 +261,7 @@ class GolmarLocalClient:
             if error in (0, "0", None):
                 element = ET.Element("content")
                 if isinstance(content, dict):
-                    for key, value in content.items():
-                        ET.SubElement(element, str(key)).text = str(value)
+                    _json_to_xml(element, content)
                 return element
             code = int(error) if str(error).lstrip("-").isdigit() else None
             if code == 401:

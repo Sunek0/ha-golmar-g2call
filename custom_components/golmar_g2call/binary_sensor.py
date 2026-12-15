@@ -64,6 +64,8 @@ class GolmarRingingSensor(GolmarEntity, BinarySensorEntity):
         self._attr_unique_id = f"{coordinator.device_uid}_ringing"
         self._attr_is_on = False
         self._timer: CALLBACK_TYPE | None = None
+        self._last_panel: str | None = None
+        self._last_ring: str | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -72,14 +74,23 @@ class GolmarRingingSensor(GolmarEntity, BinarySensorEntity):
         )
         self.async_on_remove(self._async_cancel_timer)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        """Return which panel rang and when."""
+        return {"panel": self._last_panel, "last_ring": self._last_ring}
+
     @callback
     def _handle_events_update(self) -> None:
         data = self._events.data
-        if data and any(
-            EVENT_TYPE_MAP.get(event.event_type) in ("ring", "call")
-            for event in data.new_events
-        ):
-            self._async_turn_on()
+        # Un sondeo fallido repite los datos anteriores: no son eventos nuevos.
+        if not data or not self._events.last_update_success:
+            return
+        for event in data.new_events:
+            if EVENT_TYPE_MAP.get(event.event_type) in ("ring", "call"):
+                self._last_panel = event.source_name or None
+                self._last_ring = event.time or None
+                self._async_turn_on()
+                return
 
     @callback
     def _async_turn_on(self) -> None:

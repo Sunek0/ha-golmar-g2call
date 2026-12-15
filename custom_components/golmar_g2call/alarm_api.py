@@ -7,7 +7,12 @@ Validated against the real service (docs/WORKLOG.md, Fase 8):
 - ``POST https://r1-9.qvcloud.net:4443/UserAlarm`` (fallback ``r1-2:4443``)
 - ``client-login`` with the exact app payload (notifylang/timezone/tokentype/type)
 - ``client-query-recordlist`` with the app's event filter, ``maxid=0``
-- error codes: ``1019`` stale JUS session, ``1013``/``1009`` payload problems
+- error codes: ``1019`` stale JUS session, ``1012`` invalid alarm session,
+  ``1013``/``1009`` payload problems
+
+Both ``1019`` and ``1012`` are treated as session errors: the coordinator
+forces a JUS re-login and retries once, matching the official app
+(``QvAlarmCore`` clears the alarm cookie and re-logs on ``1012``).
 """
 
 from __future__ import annotations
@@ -26,13 +31,16 @@ from .const import (
     ALARM_LOGIN_NOTIFY_LANG,
     ALARM_LOGIN_TIMEZONE,
     ALARM_PATH,
+    ALARM_RESULT_CONTENT_TYPE,
     ALARM_RESULT_DATA,
     ALARM_RESULT_SESSION,
+    ALARM_RESULT_SESSION_ERROR,
     ALARM_TIMEOUT,
     CLOUD_APP_ID,
     CLOUD_OEM_ID,
 )
 from .jus import GolmarJusClient, JusAuthError, JusUnavailable
+from .net import ssl_param
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +76,10 @@ class AlarmEvent:
     device_id: str
     state: int
     snapshot_url: str | None
+    #: Placa que generó el evento ("Portal", "Puerta principal"). Es el único
+    #: campo que las distingue: `chname` es siempre el nombre del canal del
+    #: monitor ("Porterillo") y por eso no sirve para automatizar.
+    source_name: str = ""
 
 
 class GolmarAlarmClient:
@@ -91,6 +103,9 @@ class GolmarAlarmClient:
         self._hosts = list(hosts or ALARM_HOSTS)
         self._timeout = timeout
         self._verify_tls = verify_tls
+        # El `client-login` sólo hace falta al principio; reutilizar la cookie
+        # evita duplicar peticiones en un poll de pocos segundos.
+        self._cookies: dict[str, str | None] = {}
 
     async def async_query_events(self, *, limit: int = 15) -> list[AlarmEvent]:
         """Return the latest events (renews the JUS session when needed)."""
@@ -106,21 +121,23 @@ class GolmarAlarmClient:
         for host in self._hosts:
             try:
                 return await self._query_host(host, session, limit)
-            except AlarmSessionError:
+            except AlarmSessionError as err:
                 if relogged:
-                    last_error = AlarmSessionError("JUS session rejected again")
+                    last_error = err
                     continue
                 relogged = True
+                # Sesión caducada (1019/1012): cookie y sesión JUS a la basura.
+                self._cookies.pop(host, None)
                 try:
                     session = await self._jus.async_ensure_session(force=True)
-                except JusAuthError as err:
-                    raise AlarmAuthError("JUS credentials rejected") from err
-                except JusUnavailable as err:
-                    raise AlarmUnavailable("JUS unavailable") from err
+                except JusAuthError as auth_err:
+                    raise AlarmAuthError("JUS credentials rejected") from auth_err
+                except JusUnavailable as auth_err:
+                    raise AlarmUnavailable("JUS unavailable") from auth_err
                 try:
                     return await self._query_host(host, session, limit)
-                except AlarmSessionError:
-                    last_error = AlarmSessionError("JUS session rejected again")
+                except AlarmSessionError as retry_err:
+                    last_error = retry_err
                     continue
                 except AlarmError as err:
                     last_error = err
@@ -132,7 +149,10 @@ class GolmarAlarmClient:
 
     # -------------------------------------------------------------- internals
     async def _query_host(self, host: str, session: str, limit: int) -> list[AlarmEvent]:
-        cookie = await self._login(host, session)
+        cookie = self._cookies.get(host)
+        if not cookie:
+            cookie = await self._login(host, session)
+            self._cookies[host] = cookie
         raw = await self._post(
             host,
             cookie,
@@ -140,7 +160,7 @@ class GolmarAlarmClient:
             self._query_content(limit),
             "com.quvii.qvweb.Alarm.bean.request.AlarmListQueryReqContent",
         )
-        self._check_result(raw)
+        self._check_result(raw, command="client-query-recordlist")
         return self._parse_events(raw)
 
     async def _login(self, host: str, session: str) -> str | None:
@@ -157,7 +177,7 @@ class GolmarAlarmClient:
             f"<account><authserver>{ALARM_AUTHSERVER}</authserver>"
             f"<id>{account_id}</id></account>"
         )
-        _raw, cookie = await self._post(
+        raw, cookie = await self._post(
             host,
             None,
             "client-login",
@@ -165,6 +185,9 @@ class GolmarAlarmClient:
             "com.quvii.qvweb.Alarm.bean.request.AlarmLoginReqContent",
             return_cookie=True,
         )
+        # Sin esto un login rechazado (p. ej. 1012) se ignoraba y el fallo
+        # aparecía después como un error genérico en la consulta.
+        self._check_result(raw, command="client-login")
         return cookie
 
     def _query_content(self, limit: int) -> str:
@@ -213,7 +236,7 @@ class GolmarAlarmClient:
                 f"https://{host}{ALARM_PATH}",
                 data=self._envelope(session, command, content, content_class),
                 headers=headers,
-                ssl=None if self._verify_tls else False,
+                ssl=ssl_param(self._verify_tls),
                 timeout=aiohttp.ClientTimeout(total=self._timeout),
             ) as resp:
                 raw = await resp.read()
@@ -233,15 +256,18 @@ class GolmarAlarmClient:
             return None
         return root.findtext("header/result")
 
-    def _check_result(self, raw: bytes) -> None:
+    def _check_result(self, raw: bytes, *, command: str | None = None) -> None:
         result = str(self._result(raw))
         if result == "0":
             return
+        where = f" on {command}" if command else ""
         if result == ALARM_RESULT_SESSION:
-            raise AlarmSessionError("JUS session stale (1019)")
-        if result in (ALARM_RESULT_DATA, "1009"):
-            raise AlarmPayloadError(f"Alarm payload rejected (result={result})")
-        raise AlarmError(f"Alarm server error (result={result})")
+            raise AlarmSessionError(f"JUS session stale{where} (result={result})")
+        if result == ALARM_RESULT_SESSION_ERROR:
+            raise AlarmSessionError(f"Alarm session rejected{where} (result={result})")
+        if result in (ALARM_RESULT_DATA, ALARM_RESULT_CONTENT_TYPE):
+            raise AlarmPayloadError(f"Alarm payload rejected{where} (result={result})")
+        raise AlarmError(f"Alarm server error{where} (result={result})")
 
     @staticmethod
     def _parse_events(raw: bytes) -> list[AlarmEvent]:
@@ -263,6 +289,7 @@ class GolmarAlarmClient:
                     device_id=item.findtext("devid") or "",
                     state=int(item.findtext("alarmstate") or "0"),
                     snapshot_url=item.findtext("recordsubresurl") or None,
+                    source_name=item.findtext("alarmsourcename") or "",
                 )
             )
         return events

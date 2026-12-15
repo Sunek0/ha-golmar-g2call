@@ -66,7 +66,7 @@ class GolmarFirmwareSensor(_GolmarDiagnosticSensor):
 
     @property
     def native_value(self) -> str | None:
-        return self.coordinator.data.firmware if self.coordinator.data else None
+        return (self.coordinator.data.firmware or None) if self.coordinator.data else None
 
 
 class GolmarLastEventSensor(GolmarEntity, SensorEntity):
@@ -114,6 +114,7 @@ class GolmarLastEventSensor(GolmarEntity, SensorEntity):
             return {}
         return {
             "event_type": EVENT_TYPE_MAP.get(event.event_type, "unknown"),
+            "panel": event.source_name,
             "channel": event.channel,
             "device_id": event.device_id,
             "alarm_id": event.alarmid,

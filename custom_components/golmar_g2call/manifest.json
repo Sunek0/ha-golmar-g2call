@@ -1,13 +1,22 @@
 {
   "domain": "golmar_g2call",
   "name": "Golmar G2Call+",
-  "codeowners": ["@dbarreiro"],
+  "after_dependencies": [
+    "frontend",
+    "http",
+    "mobile_app"
+  ],
+  "codeowners": [
+    "@Sunek0"
+  ],
   "config_flow": true,
-  "documentation": "https://github.com/dbarreiro/golmar-g2call-ha",
+  "documentation": "https://github.com/Sunek0/ha-golmar-g2call",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/dbarreiro/golmar-g2call-ha/issues",
+  "issue_tracker": "https://github.com/Sunek0/ha-golmar-g2call/issues",
   "quality_scale": "bronze",
-  "requirements": [],
-  "version": "0.2.0"
+  "requirements": [
+    "paho-mqtt>=2.1.0"
+  ],
+  "version": "0.10.0"
 }

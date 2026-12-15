@@ -17,15 +17,19 @@ CONF_ACCOUNT: Final = "account"
 CONF_ACCOUNT_PASSWORD: Final = "account_password"
 CONF_DEVICE_UID: Final = "device_uid"
 CONF_DEVICE_PASSWORD: Final = "device_password"
+CONF_DEVICE_MODEL: Final = "device_model"
 CONF_UNLOCK_CODE: Final = "unlock_code"
 CONF_HOST: Final = "host"
 CONF_PORT: Final = "port"
 CONF_SCHEME: Final = "scheme"
 CONF_VERIFY_TLS: Final = "verify_tls"
-CONF_ENABLE_PORTAL: Final = "enable_portal"
 CONF_CLIENT_ID: Final = "client_id"
 CONF_REGION_ID: Final = "region_id"
 CONF_DOORS: Final = "doors"
+# Móviles (dispositivos de la app Companion) que reciben el aviso de timbre y
+# ruta del panel que se abre al tocarlo.
+CONF_NOTIFY_DEVICES: Final = "notify_devices"
+CONF_NOTIFY_PATH: Final = "notify_path"
 
 # --- Cloud (apertura primaria por OpenAPI) -----------------------------------
 CLOUD_OAUTH_HOST: Final = "r1-2.qvcloud.net"
@@ -52,12 +56,16 @@ ALARM_LOGIN_TIMEZONE: Final = "GMT+02:00"
 # Filtro exacto que envía la UI de la app V2.9 (capturado con Frida).
 ALARM_EVENT_TYPES: Final = [19, 45, 6, 16, 34, 35, 36, 37, 63, 2, 21, 23]
 ALARM_RESULT_SESSION: Final = "1019"  # CONNECT_SERVE_FAIL -> sesión JUS caducada
+ALARM_RESULT_SESSION_ERROR: Final = "1012"  # SESSION_ERROR -> sesión de alarmas inválida
 ALARM_RESULT_CONTENT_TYPE: Final = "1009"
 ALARM_RESULT_DATA: Final = "1013"
 # Mapeo de tipos del servidor a tipos de evento de HA.
+# 19 = "llamada" en el servidor: es lo que genera **cada pulsación del timbre**
+# de una placa (verificado en vivo 2026-11-04 con Portal y Puerta principal),
+# por eso se traduce a `ring`. 20 = llamada ya recibida/contestada.
 EVENT_TYPE_MAP: Final = {
     7: "ring",
-    19: "call",
+    19: "ring",
     20: "call",
     38: "call",
     39: "call",
@@ -67,9 +75,12 @@ EVENT_TYPE_MAP: Final = {
 }
 
 CONF_EVENT_POLL_INTERVAL: Final = "event_poll_interval"
-DEFAULT_EVENT_POLL_INTERVAL: Final = 30
-MIN_EVENT_POLL_INTERVAL: Final = 15
+# Medido: con 1,5 s de sondeo la latencia real fue 1-2 s. 5 s por defecto deja
+# latencia < 6 s sin castigar al servicio; se puede bajar a 2 s en opciones.
+DEFAULT_EVENT_POLL_INTERVAL: Final = 5
+MIN_EVENT_POLL_INTERVAL: Final = 2
 MAX_EVENT_POLL_INTERVAL: Final = 120
+
 CLOUD_OEM_ID: Final = "G0053,A0053"
 CLOUD_APP_ID: Final = "4053"
 CLOUD_CLIENT_TYPE: Final = "0"
@@ -93,11 +104,9 @@ CMD_SYSTEM_INFO: Final = "get.system.info"
 CMD_ATTACH_INFO: Final = "get.device.attachInfo"
 CMD_OPENDOOR: Final = "set.device.opendoor"
 
-# Door/lock map defaults (D3: Portal disabled until validated).
-DEFAULT_DOORS: Final = {
-    "principal": {"door": 9, "lock": 1, "enabled": True},
-    "portal": {"door": 1, "lock": 1, "enabled": False},
-}
+# Las puertas son una lista libre de pares canal/cerradura (doors.py). Estas claves
+# son las de las entradas que se dieron de alta con las dos puertas fijas.
+LEGACY_DOOR_KEYS: Final = ("principal", "portal")
 
 # --- Runtime -----------------------------------------------------------------
 UPDATE_INTERVAL: Final = timedelta(minutes=15)

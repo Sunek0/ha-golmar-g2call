@@ -3,31 +3,25 @@
     "step": {
       "user": {
         "title": "Golmar G2Call+",
-        "description": "Cuenta de la app G2Call+ y datos de la etiqueta del monitor. La vía local requiere el monitor despierto (abrir Información en la app).",
+        "description": "Inicia sesión con tu cuenta de G2Call+. El monitor, su código de apertura y su contraseña se leen de la cuenta: no hace falta nada de la etiqueta.",
         "data": {
           "account": "Cuenta (email/teléfono)",
-          "account_password": "Contraseña de la cuenta",
-          "device_uid": "UID del equipo (12 caracteres)",
-          "device_password": "Contraseña del equipo (8 mayúsculas)",
-          "unlock_code": "Código de apertura (vía local)",
-          "host": "IP o host del monitor",
-          "port": "Puerto CGI",
-          "scheme": "Esquema (https/http)",
-          "verify_tls": "Verificar certificado TLS"
+          "account_password": "Contraseña de la cuenta"
         },
         "data_description": {
-          "account_password": "Solo se guarda su SHA-256, nunca la contraseña en claro.",
-          "device_uid": "Está en la etiqueta del monitor junto a la contraseña.",
-          "verify_tls": "El monitor usa un certificado autofirmado; déjalo desactivado salvo que lo hayas sustituido.",
-          "host": "La IP puede cambiar si el monitor usa MAC aleatoria; podrás reconfigurarla."
+          "account_password": "Solo se guarda su SHA-256, nunca la contraseña en claro."
         }
       },
       "doors": {
-        "title": "Puertas",
-        "description": "Puertas detectadas con get.device.attachInfo (si el monitor está dormido se usan las conocidas). El Portal queda deshabilitado por defecto.",
+        "title": "Dispositivos",
+        "description": "Elige las placas del monitor que quieres añadir: cada casilla es una cerradura de una placa y da un botón (y la cámara de la placa). {source} La cuenta no dice cuáles tiene tu instalación; el monitor sí: si escribes la contraseña del equipo (las 8 mayúsculas de la etiqueta, opcional) y pulsas Enviar, se leen de él con sus nombres reales y queda activado el acceso local. Puedes cambiarlas después en Opciones.",
         "data": {
-          "enable_principal": "Habilitar Puerta principal (door 9, lock 1)",
-          "enable_portal": "Habilitar Portal (door 1, lock 1)"
+          "doors": "Placas",
+          "device_password": "Contraseña del equipo (opcional)"
+        },
+        "data_description": {
+          "doors": "Cada casilla es una cerradura; entre paréntesis, el canal de la placa en el monitor.",
+          "device_password": "Para leer las placas del propio monitor."
         }
       },
       "reconfigure": {
@@ -35,20 +29,18 @@
         "data": {
           "account": "Cuenta (email/teléfono)",
           "account_password": "Contraseña de la cuenta",
-          "device_uid": "UID del equipo (12 caracteres)",
-          "device_password": "Contraseña del equipo (8 mayúsculas)",
-          "unlock_code": "Código de apertura (vía local)",
-          "host": "IP o host del monitor",
+          "device_password": "Contraseña del equipo (8 mayúsculas, opcional)",
+          "unlock_code": "Código de apertura (opcional)",
+          "host": "IP o host del monitor (opcional)",
           "port": "Puerto CGI",
           "scheme": "Esquema (https/http)",
-          "verify_tls": "Verificar certificado TLS",
-          "enable_principal": "Habilitar Puerta principal (door 9, lock 1)",
-          "enable_portal": "Habilitar Portal (door 1, lock 1)"
+          "verify_tls": "Verificar certificado TLS"
         },
         "data_description": {
           "account_password": "Vacía = mantener la actual (solo se guarda su SHA-256).",
-          "device_password": "Se muestra el valor guardado. Vacía = mantener la actual.",
-          "unlock_code": "Se muestra el valor guardado. Vacío = mantener el actual."
+          "device_password": "Solo para el acceso local (CGI): firmware y sensor de conexión del propio monitor y apertura local de respaldo. Vacía = solo nube.",
+          "unlock_code": "Vacío = se usa el código de apertura de la cuenta. Se muestra el valor guardado.",
+          "host": "Opcional: se aprende al despertar el monitor y se sigue si cambia (toma una MAC nueva en cada reinicio)."
         }
       },
       "reauth_confirm": {
@@ -64,13 +56,24 @@
         "data": {
           "account_password": "Contraseña de la cuenta"
         }
+      },
+      "device": {
+        "title": "Monitor",
+        "description": "La cuenta tiene varios monitores. Elige el que quieres añadir.",
+        "data": {
+          "device_uid": "Monitor"
+        }
       }
     },
     "error": {
       "cannot_connect": "No se pudo conectar con el monitor. Abre G2Call+ → Información del dispositivo y vuelve a intentarlo.",
       "invalid_auth": "Credenciales de la cuenta incorrectas.",
       "invalid_device_auth": "Contraseña del equipo incorrecta.",
-      "unknown": "Error inesperado."
+      "unknown": "Error inesperado.",
+      "no_devices": "La cuenta no tiene ningún monitor.",
+      "invalid_doors": "No entiendo esta línea: «{line}». Usa canal/cerradura y, si quieres, un nombre (por ejemplo 9/1 Puerta principal).",
+      "duplicate_door": "La puerta de la línea «{line}» está repetida.",
+      "cannot_read_doors": "El monitor no ha dado sus placas (solo contesta a ratos). Inténtalo otra vez o déjalo vacío para elegir entre las de fábrica."
     },
     "abort": {
       "already_configured": "Este equipo ya está configurado.",
@@ -83,19 +86,29 @@
       "init": {
         "title": "Opciones de Golmar G2Call+",
         "data": {
-          "enable_principal": "Habilitar Puerta principal (door 9, lock 1)",
-          "enable_portal": "Habilitar Portal (door 1, lock 1)",
-          "unlock_code": "Código de apertura (vía local)",
-          "verify_tls": "Verificar certificado TLS",
-          "device_password": "Contraseña del equipo (8 mayúsculas)",
+          "doors": "Puertas",
+          "detect_doors": "Detectar puertas del monitor",
+          "notify_devices": "Móviles a avisar cuando suena el timbre",
+          "notify_path": "Panel que se abre al tocar el aviso",
+          "unlock_code": "Código de apertura (opcional)",
           "event_poll_interval": "Intervalo de eventos (s)"
         },
-        "description": "Equipo {device_uid} en {host}. Código de apertura: {code_status}. Contraseña del equipo: {device_status}. Deja vacíos los campos sensibles para mantener el valor actual.",
+        "description": "Equipo {device_uid} en {host}. Código de apertura: {code_status}. Contraseña del equipo: {device_status}. {detected}",
         "data_description": {
-          "unlock_code": "Se muestra el valor guardado. Vacío = mantener el actual.",
-          "device_password": "Se muestra el valor guardado. Vacía = mantener la actual."
+          "doors": "Una por línea: canal/cerradura nombre (por ejemplo 9/1 Puerta principal). Borra una línea para quitar la puerta; con # al principio se crea desactivada.",
+          "detect_doors": "Pide al monitor sus puertas (despertándolo) y añade a la lista las que falten. No se guarda nada hasta pulsar Enviar. Necesita el acceso local.",
+          "notify_devices": "Móviles con la app de Home Assistant. El aviso suena como una alarma, enseña la cámara de la puerta y trae botones para ver y abrir. Vacío = sin avisos.",
+          "notify_path": "Ruta dentro de Home Assistant, por ejemplo /lovelace/porterillo, donde tengas la tarjeta de la puerta. Vacío = solo abre la app.",
+          "unlock_code": "Se muestra el valor guardado. Vacío = mantener el actual."
         }
       }
+    },
+    "error": {
+      "invalid_doors": "No entiendo esta línea: «{line}». Usa canal/cerradura y, si quieres, un nombre (por ejemplo 9/1 Puerta principal).",
+      "duplicate_door": "La puerta de la línea «{line}» está repetida.",
+      "detect_needs_local": "Para detectar las puertas hace falta el acceso local: añade la contraseña del equipo en Reconfigurar.",
+      "detect_failed": "El monitor no ha contestado a su CGI (solo abre a ratos). Inténtalo de nuevo en un momento.",
+      "invalid_path": "La ruta debe empezar por / (por ejemplo /lovelace/porterillo)."
     }
   },
   "entity": {
@@ -132,6 +145,12 @@
       }
     },
     "camera": {
+      "live_principal": {
+        "name": "Puerta principal"
+      },
+      "live_portal": {
+        "name": "Portal"
+      },
       "last_snapshot": {
         "name": "Última captura"
       }

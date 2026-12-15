@@ -26,12 +26,19 @@ from .const import (
     CLOUD_SERVER_INFO_PATH,
     CLOUD_SYNC_PATH,
     CLOUD_TIMEOUT,
+    CMD_OPENDOOR,
 )
-from .oauth import CloudAuthError, CloudError, CloudUnavailable, hash_password
+from .net import ssl_param
+from .oauth import (
+    CloudAuthError,
+    CloudConnectError,
+    CloudError,
+    CloudUnavailable,
+    hash_password,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-CMD_OPENDOOR = "set.device.opendoor"
 
 
 class GolmarCloudClient:
@@ -61,10 +68,14 @@ class GolmarCloudClient:
         device_password: str,
         door: int,
         lock: int,
-        code: str,
+        code: str = "",
+        code_hash: str = "",
         user: str,
     ) -> None:
         """Send ``set.device.opendoor`` for one lock.
+
+        The opening code goes hashed: pass the plaintext ``code`` or, if the
+        account's ``out-auth-code`` is used, its SHA-256 as ``code_hash``.
 
         Raises:
             CloudAuthError: invalid token (reauth needed).
@@ -76,7 +87,7 @@ class GolmarCloudClient:
             "password": device_password,
             "command": CMD_OPENDOOR,
             "content": {
-                "password": hash_password(code),
+                "password": code_hash or hash_password(code),
                 "door": door,
                 "locknumber": lock,
                 "user": user,
@@ -104,7 +115,7 @@ class GolmarCloudClient:
                 url,
                 data=data,
                 headers=headers,
-                ssl=None if self._verify_tls else False,
+                ssl=ssl_param(self._verify_tls),
                 timeout=aiohttp.ClientTimeout(total=CLOUD_TIMEOUT),
             ) as resp:
                 status = resp.status
@@ -112,6 +123,8 @@ class GolmarCloudClient:
                     payload: dict[str, Any] = await resp.json(content_type=None)
                 except (json.JSONDecodeError, aiohttp.ContentTypeError):
                     payload = {}
+        except aiohttp.ClientConnectorError as err:
+            raise CloudConnectError(f"Cloud connect failed: {err}") from err
         except (TimeoutError, aiohttp.ClientError) as err:
             raise CloudUnavailable(f"Cloud request failed: {err}") from err
 

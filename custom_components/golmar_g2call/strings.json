@@ -3,105 +3,118 @@
     "step": {
       "user": {
         "title": "Golmar G2Call+",
-        "description": "Cuenta de la app G2Call+ y datos de la etiqueta del monitor. La vía local requiere el monitor despierto (abrir Información en la app).",
+        "description": "Sign in with your G2Call+ account. The monitor, its opening code and password are read from the account; nothing printed on the label is needed.",
         "data": {
-          "account": "Cuenta (email/teléfono)",
-          "account_password": "Contraseña de la cuenta",
-          "device_uid": "UID del equipo (12 caracteres)",
-          "device_password": "Contraseña del equipo (8 mayúsculas)",
-          "unlock_code": "Código de apertura (vía local)",
-          "host": "IP o host del monitor",
-          "port": "Puerto CGI",
-          "scheme": "Esquema (https/http)",
-          "verify_tls": "Verificar certificado TLS"
+          "account": "Account (email/phone)",
+          "account_password": "Account password"
         },
         "data_description": {
-          "account_password": "Solo se guarda su SHA-256, nunca la contraseña en claro.",
-          "device_uid": "Está en la etiqueta del monitor junto a la contraseña.",
-          "verify_tls": "El monitor usa un certificado autofirmado; déjalo desactivado salvo que lo hayas sustituido.",
-          "host": "La IP puede cambiar si el monitor usa MAC aleatoria; podrás reconfigurarla."
+          "account_password": "Only its SHA-256 is stored, never the plaintext password."
         }
       },
       "doors": {
-        "title": "Puertas",
-        "description": "Puertas detectadas con get.device.attachInfo (si el monitor está dormido se usan las conocidas). El Portal queda deshabilitado por defecto.",
+        "title": "Devices",
+        "description": "Choose the monitor's door stations to add: each checkbox is one lock of a station and gives a button (and the station's camera). {source} The account does not say which ones your installation has; the monitor does: if you type the device password (the 8 capital letters on the label, optional) and press Submit, they are read from it with their real names and local access is turned on. You can change them later in Options.",
         "data": {
-          "enable_principal": "Habilitar Puerta principal (door 9, lock 1)",
-          "enable_portal": "Habilitar Portal (door 1, lock 1)"
+          "doors": "Door stations",
+          "device_password": "Device password (optional)"
+        },
+        "data_description": {
+          "doors": "Each checkbox is one lock; in brackets, the station's channel on the monitor.",
+          "device_password": "To read the stations from the monitor itself."
         }
       },
       "reconfigure": {
-        "title": "Reconfigurar Golmar G2Call+",
+        "title": "Reconfigure Golmar G2Call+",
         "data": {
-          "account": "Cuenta (email/teléfono)",
-          "account_password": "Contraseña de la cuenta",
-          "device_uid": "UID del equipo (12 caracteres)",
-          "device_password": "Contraseña del equipo (8 mayúsculas)",
-          "unlock_code": "Código de apertura (vía local)",
-          "host": "IP o host del monitor",
-          "port": "Puerto CGI",
-          "scheme": "Esquema (https/http)",
-          "verify_tls": "Verificar certificado TLS",
-          "enable_principal": "Habilitar Puerta principal (door 9, lock 1)",
-          "enable_portal": "Habilitar Portal (door 1, lock 1)"
+          "account": "Account (email/phone)",
+          "account_password": "Account password",
+          "device_password": "Device password (8 uppercase letters, optional)",
+          "unlock_code": "Unlock code (optional)",
+          "host": "Monitor IP or host (optional)",
+          "port": "CGI port",
+          "scheme": "Scheme (https/http)",
+          "verify_tls": "Verify TLS certificate"
         },
         "data_description": {
-          "account_password": "Vacía = mantener la actual (solo se guarda su SHA-256).",
-          "device_password": "Se muestra el valor guardado. Vacía = mantener la actual.",
-          "unlock_code": "Se muestra el valor guardado. Vacío = mantener el actual."
+          "account_password": "Empty = keep the current one (only its SHA-256 is stored).",
+          "device_password": "Only for the local CGI (firmware and connection sensor from the monitor, local fallback to open). Leave empty to use the cloud only.",
+          "unlock_code": "Empty = the account's own opening code is used. The stored value is shown.",
+          "host": "Optional: it is learned when the monitor wakes up and followed when it changes (the monitor takes a new MAC at every reboot)."
         }
       },
       "reauth_confirm": {
-        "title": "Reautenticar el monitor",
-        "description": "El monitor ha rechazado la contraseña del equipo.",
+        "title": "Reauthenticate the monitor",
+        "description": "The monitor rejected the device password.",
         "data": {
-          "device_password": "Contraseña del equipo (8 mayúsculas)"
+          "device_password": "Device password (8 uppercase letters)"
         }
       },
       "reauth_confirm_cloud": {
-        "title": "Reautenticar la cuenta",
-        "description": "La sesión cloud ha caducado o ha sido revocada.",
+        "title": "Reauthenticate the account",
+        "description": "The cloud session expired or was revoked.",
         "data": {
-          "account_password": "Contraseña de la cuenta"
+          "account_password": "Account password"
+        }
+      },
+      "device": {
+        "title": "Monitor",
+        "description": "The account has several monitors. Pick the one to add.",
+        "data": {
+          "device_uid": "Monitor"
         }
       }
     },
     "error": {
-      "cannot_connect": "No se pudo conectar con el monitor. Abre G2Call+ → Información del dispositivo y vuelve a intentarlo.",
-      "invalid_auth": "Credenciales de la cuenta incorrectas.",
-      "invalid_device_auth": "Contraseña del equipo incorrecta.",
-      "unknown": "Error inesperado."
+      "cannot_connect": "Could not connect to the monitor. Open G2Call+ → device Information and try again.",
+      "invalid_auth": "Invalid account credentials.",
+      "invalid_device_auth": "Invalid device password.",
+      "unknown": "Unexpected error.",
+      "no_devices": "The account has no monitors.",
+      "invalid_doors": "I don't understand this line: “{line}”. Use channel/lock and, optionally, a name (for example 9/1 Main door).",
+      "duplicate_door": "The door on the line “{line}” is repeated.",
+      "cannot_read_doors": "The monitor did not give its stations (it only answers now and then). Try again, or leave it empty to choose among the factory ones."
     },
     "abort": {
-      "already_configured": "Este equipo ya está configurado.",
-      "reauth_successful": "Reautenticación correcta.",
-      "reconfigure_successful": "Reconfiguración correcta."
+      "already_configured": "This device is already configured.",
+      "reauth_successful": "Reauthentication successful.",
+      "reconfigure_successful": "Reconfiguration successful."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Opciones de Golmar G2Call+",
+        "title": "Golmar G2Call+ options",
         "data": {
-          "enable_principal": "Habilitar Puerta principal (door 9, lock 1)",
-          "enable_portal": "Habilitar Portal (door 1, lock 1)",
-          "unlock_code": "Código de apertura (vía local)",
-          "verify_tls": "Verificar certificado TLS",
-          "device_password": "Contraseña del equipo (8 mayúsculas)",
-          "event_poll_interval": "Intervalo de eventos (s)"
+          "doors": "Doors",
+          "detect_doors": "Detect the monitor's doors",
+          "notify_devices": "Phones to notify when the doorbell rings",
+          "notify_path": "Dashboard opened by the notification",
+          "unlock_code": "Unlock code (optional)",
+          "event_poll_interval": "Events poll interval (s)"
         },
-        "description": "Equipo {device_uid} en {host}. Código de apertura: {code_status}. Contraseña del equipo: {device_status}. Deja vacíos los campos sensibles para mantener el valor actual.",
+        "description": "Device {device_uid} at {host}. Unlock code: {code_status}. Device password: {device_status}. {detected}",
         "data_description": {
-          "unlock_code": "Se muestra el valor guardado. Vacío = mantener el actual.",
-          "device_password": "Se muestra el valor guardado. Vacía = mantener la actual."
+          "doors": "One per line: channel/lock name (for example 9/1 Main door). Delete a line to remove the door; a leading # creates it disabled.",
+          "detect_doors": "Asks the monitor for its doors (waking it) and adds the missing ones to the list. Nothing is saved until you press Submit. Needs local access.",
+          "notify_devices": "Phones with the Home Assistant app. The notification sounds like an alarm, shows the door camera and has buttons to view and open. Leave empty for no notifications.",
+          "notify_path": "Path inside Home Assistant, for example /lovelace/doorbell, where the door card is. Empty = just open the app.",
+          "unlock_code": "The stored value is shown. Empty = keep the current one."
         }
       }
+    },
+    "error": {
+      "invalid_doors": "I don't understand this line: “{line}”. Use channel/lock and, optionally, a name (for example 9/1 Main door).",
+      "duplicate_door": "The door on the line “{line}” is repeated.",
+      "detect_needs_local": "Detecting the doors needs local access: add the device password in Reconfigure.",
+      "detect_failed": "The monitor did not answer on its CGI (it only opens now and then). Try again in a moment.",
+      "invalid_path": "The path must start with / (for example /lovelace/doorbell)."
     }
   },
   "entity": {
     "button": {
       "unlock_principal": {
-        "name": "Puerta principal"
+        "name": "Main door"
       },
       "unlock_portal": {
         "name": "Portal"
@@ -109,31 +122,37 @@
     },
     "binary_sensor": {
       "online": {
-        "name": "Conectividad"
+        "name": "Connectivity"
       },
       "ringing": {
-        "name": "Timbre activo"
+        "name": "Ringing"
       }
     },
     "sensor": {
       "model": {
-        "name": "Modelo"
+        "name": "Model"
       },
       "firmware": {
         "name": "Firmware"
       },
       "last_event": {
-        "name": "Último evento"
+        "name": "Last event"
       }
     },
     "event": {
       "doorbell": {
-        "name": "Timbre"
+        "name": "Doorbell"
       }
     },
     "camera": {
+      "live_principal": {
+        "name": "Main door"
+      },
+      "live_portal": {
+        "name": "Portal"
+      },
       "last_snapshot": {
-        "name": "Última captura"
+        "name": "Last snapshot"
       }
     }
   }

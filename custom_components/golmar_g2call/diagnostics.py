@@ -59,6 +59,11 @@ async def async_get_config_entry_diagnostics(
                 ),
             },
         },
+        "live_video": (
+            {"active": runtime.video.server.active, "last_session": runtime.video.server.last}
+            if runtime
+            else None
+        ),
         "events": {
             "jus_session_active": bool(runtime and runtime.jus.session_id)
             if runtime
