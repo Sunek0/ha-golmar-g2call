@@ -17,7 +17,7 @@ Integración personalizada de Home Assistant para el **porterillo Golmar ART4HW/
 | Escuchar la puerta | ✅ 0.8.0, con WebRTC (go2rtc); calidad y retraso sin medir |
 | Hablar por el altavoz de la puerta | ✅ 0.8.0, Home Assistant 2026.12 con audio bidireccional; se oye en las dos direcciones, sin medir calidad ni retraso |
 | Aviso de timbre en el móvil (app Companion) | 🟡 0.10.0, con botones para ver y abrir; sin probar en un móvil real |
-| Tarjeta de puerta para el panel (vídeo a demanda, sonido, hablar, abrir) | 🟡 0.10.0, sin ver en un navegador real |
+| Tarjeta de cuenta para el panel (vídeo a demanda, sonido, hablar, abrir) | 🟡 0.11.0, aspecto revisado en Home Assistant; vídeo en vivo y apertura real sin prueba automática |
 
 ## Requisitos
 
@@ -149,7 +149,7 @@ local, y la nube solo entrega las claves y avisa al monitor.
 - **Las miniaturas no despiertan el monitor.** Muestran la última imagen vista de esa puerta; tras reiniciar Home Assistant no hay ninguna hasta que la abras.
 
 > Una tarjeta que reproduzca el vídeo siempre que la vista esté abierta
-> encenderá el monitor cada vez que entres. La [tarjeta de puerta](#tarjeta-de-puerta)
+> encenderá el monitor cada vez que entres. La [tarjeta de cuenta](#tarjeta-de-cuenta)
 > de esta integración no lo hace: espera a que pulses «Ver».
 
 ### Eventos (timbre y llamadas)
@@ -168,7 +168,7 @@ La integración mantiene una **sesión** contra el servicio de cuentas y consult
 Cuando suena el timbre, la integración manda un aviso a los móviles que elijas, sin automatizaciones: **Configurar → Móviles a avisar cuando suena el timbre**. No es una llamada de teléfono, sino una notificación de alta prioridad de la app Companion de Home Assistant: suena como una alarma, enseña la cámara de la placa que ha sonado y trae botones para **Ver** y **Abrir**.
 
 - **Móviles**: se eligen entre los dispositivos de la app Companion de Home Assistant. Vacío = sin avisos. Si un móvil sale de la app, se salta y los demás siguen recibiéndolo.
-- **Panel al tocar el aviso**: la ruta de tu panel con la [tarjeta de puerta](#tarjeta-de-puerta), por ejemplo `/lovelace/porterillo`. Vacío = solo abre la app y no hay botón «Ver».
+- **Panel al tocar el aviso**: la ruta de tu panel con la [tarjeta de cuenta](#tarjeta-de-cuenta), por ejemplo `/lovelace/porterillo`. Vacío = solo abre la app y no hay botón «Ver».
 - **La placa se reconoce por su nombre**: el servidor solo dice «Portal» o «Puerta principal», así que la cámara y los botones de abrir son los de la puerta de la lista que se llama así (hasta dos cerraduras). Si ningún nombre coincide, el aviso sale sin cámara ni botones de abrir: no se ofrece abrir una puerta que no se ha identificado.
 - **Abrir desde el aviso** pulsa el botón de la puerta y retira el aviso de todos los móviles. Solo abre los botones de puerta de esta integración. En iPhone pide desbloquear el móvil antes.
 - **Android**: usa el canal `alarm_stream` (volumen de alarma). En algunos modelos suena poco o nada y hay que ajustar el canal en los ajustes del móvil; para saltarse «No molestar» también. La imagen es la del propio timbre si la nube la trae y, si no, la última de la cámara de la puerta (que puede faltar: el aviso no abre el vídeo).
@@ -176,29 +176,32 @@ Cuando suena el timbre, la integración manda un aviso a los móviles que elijas
 - **Llega con el retraso del timbre** (unos segundos), porque el timbre se detecta consultando la nube. Solo avisa de los timbres (`ring`), no de las llamadas contestadas ni de las aperturas.
 - **No probado en un móvil real**: el contenido del aviso, los destinatarios y los botones sí están probados con Home Assistant.
 
-### Tarjeta de puerta
+### Tarjeta de cuenta
 
-La integración trae una tarjeta para el panel, `custom:golmar-door-card`, que se carga sola (no hay que añadir ningún recurso). **Una tarjeta = una puerta**: su cámara y los botones que la abren.
+La integración trae una tarjeta para el panel, `custom:golmar-account-card`, que se carga sola (no hay que añadir ningún recurso). **Una tarjeta = todas las puertas de la cuenta**: arriba el vídeo de la puerta elegida y, debajo, una fila por puerta con su botón «Ver» y los botones que la abren.
 
 ```yaml
-type: custom:golmar-door-card
-camera: camera.golmar_g2call_portal        # la cámara de la puerta
-# Opcionales:
-name: Portal
-buttons:                                   # por defecto, los botones de apertura de esa cámara
-  - button.golmar_g2call_portal
+type: custom:golmar-account-card
+# Todo es opcional:
+name: Portero                              # el título pequeño de arriba (por defecto, «Golmar G2Call+»)
+doors:                                     # qué puertas y en qué orden (por defecto, todas, por canal)
+  - camera.golmar_g2call_portal
+  - camera.golmar_g2call_garaje
 confirm: true                              # abrir pide una segunda pulsación (4 s)
 max_seconds: 90                            # el monitor corta el vídeo a los 90 s
 ```
 
-También se añade desde el selector de tarjetas («Golmar · Puerta») con su editor.
+También sale en el selector de tarjetas («Golmar · Cuenta») con su editor.
 
-- **No pide vídeo hasta pulsar «Ver»**: antes enseña la última imagen que ya tuviera la cámara, que no abre el monitor. Parar, pasar 90 s, quitar la tarjeta o ocultar la pestaña suelta el vídeo.
+- **Las puertas se descubren solas**: son las cámaras de la integración que traen sus botones de apertura (no cuenta la de «última captura»). Una puerta nueva aparece sin tocar la tarjeta.
+- **Un solo vídeo a la vez**, porque el monitor no admite más: «Ver» en otra fila suelta el vídeo anterior. Tocar el nombre de una fila cambia la puerta de arriba: si no hay vídeo, enseña su última imagen sin pedir vídeo; si lo hay, lo pasa a esa puerta.
+- **Sin vídeo hasta pulsar «Ver»**: antes enseña la última imagen que ya tuviera la cámara, que no abre el monitor. Parar, pasar `max_seconds` (con una barra que se vacía), quitar la tarjeta u ocultar la pestaña suelta el vídeo.
 - **Sonido**: el vídeo empieza silenciado; un botón activa el sonido (WebRTC; por HLS no hay).
 - **Hablar**: aparece si la cámara admite audio bidireccional (Home Assistant 2026.12 o posterior) y necesita abrir Home Assistant por HTTPS. Sin HTTPS, el botón «Abrir en grande» abre la ventana de detalle de Home Assistant, que según su código puede usar el micrófono de la app Companion (no comprobado).
-- **Botones de abrir**: uno por cerradura, con el nombre del botón. Con `confirm` (por defecto), la primera pulsación lo arma y la segunda abre.
 - El reproductor es el de Home Assistant (`ha-camera-stream`), el mismo de su ventana de detalle. Si no se pudiera cargar, abre esa ventana.
-- **Probada en un DOM simulado, no en un navegador real**: se ha ejecutado la tarjeta con un reproductor y un `hass` falsos (27 pruebas). Lo que no se ha visto es el aspecto en pantalla ni el reproductor de Home Assistant de verdad.
+- **Abrir**: un botón por cerradura; si la puerta tiene varias, «Abrir 1», «Abrir 2». Con `confirm`, la primera pulsación pasa a «¿Seguro?» y la segunda abre.
+- **Aspecto**: el vídeo va siempre sobre fondo oscuro; las filas siguen el tema de Home Assistant (claro u oscuro). Se adapta al ancho de la columna, no al de la pantalla.
+- **Pruebas**: la tarjeta se ha ejecutado en un DOM simulado con un reproductor y un `hass` falsos. El aspecto se ha revisado en Home Assistant; el reproductor en vivo y la apertura de una puerta real no tienen prueba automática.
 
 ## Entidades
 

@@ -61,7 +61,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Carga la tarjeta de puerta una sola vez, haya las entradas que haya."""
+    """Carga la tarjeta una sola vez, haya las entradas que haya."""
     await async_register_card(hass)
     return True
 
